@@ -151,3 +151,100 @@ export function combinarBitacora({ accionesDocentes = [], eventosSesion = [], er
 }
 
 export { tituloSituacion };
+
+// ------------------------------------------------- línea de tiempo y sedes
+
+/** Zona fija del país: los días y horas se agrupan en hora de El Salvador sin
+ * importar la zona del navegador desde el que se consulte. */
+export const ZONA_HORARIA = "America/El_Salvador";
+
+const formatoPartes = new Map();
+function partesFecha(ms, zona) {
+  if (!formatoPartes.has(zona)) {
+    formatoPartes.set(
+      zona,
+      new Intl.DateTimeFormat("en-CA", {
+        timeZone: zona,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        hourCycle: "h23",
+      }),
+    );
+  }
+  const partes = {};
+  for (const { type, value } of formatoPartes.get(zona).formatToParts(new Date(ms))) partes[type] = value;
+  return partes;
+}
+
+/**
+ * Clave de agrupación de un instante: "AAAA-MM-DD" (por día) o
+ * "AAAA-MM-DD HH" (por hora), en `zona`. Ordenar las claves como texto las
+ * deja en orden cronológico.
+ */
+export function claveTiempo(ms, granularidad = "dia", zona = ZONA_HORARIA) {
+  const p = partesFecha(ms, zona);
+  const dia = `${p.year}-${p.month}-${p.day}`;
+  return granularidad === "hora" ? `${dia} ${p.hour}` : dia;
+}
+
+/**
+ * Alertas (solo tipo "alerta": las que sumaron al contador) agrupadas por
+ * día u hora y por sede. `sedeDe(examenId)` decide a qué sede pertenece cada
+ * evento -- la consola lo resuelve con el colegio del examen (ver
+ * dashboard.js). Eventos sin `tsMs` todavía se ignoran: no se sabe en qué
+ * casilla van.
+ *
+ * Devuelve { sedes: [{ sede, total }] (de más a menos alertas),
+ *            filas: [{ clave, total, porSede: { [sede]: n } }] (cronológico) }.
+ */
+export function lineaDeTiempo(eventos, { granularidad = "dia", sedeDe = (id) => id ?? "—", zona = ZONA_HORARIA } = {}) {
+  const filas = new Map();
+  const totalesSede = new Map();
+  for (const evento of eventos) {
+    if (evento.tipo !== "alerta" || evento.tsMs == null) continue;
+    const clave = claveTiempo(evento.tsMs, granularidad, zona);
+    const sede = sedeDe(evento.examenId);
+    if (!filas.has(clave)) filas.set(clave, { clave, total: 0, porSede: {} });
+    const fila = filas.get(clave);
+    fila.total += 1;
+    fila.porSede[sede] = (fila.porSede[sede] ?? 0) + 1;
+    totalesSede.set(sede, (totalesSede.get(sede) ?? 0) + 1);
+  }
+  return {
+    sedes: [...totalesSede.entries()]
+      .map(([sede, total]) => ({ sede, total }))
+      .sort((a, b) => b.total - a.total || a.sede.localeCompare(b.sede)),
+    filas: [...filas.values()].sort((a, b) => a.clave.localeCompare(b.clave)),
+  };
+}
+
+/**
+ * Una fila por sede: cuántos estudiantes (sesiones), cuántos tuvieron al
+ * menos una alerta, cuántas alertas en total y cuántos exámenes anulados --
+ * la comparación entre sedes que pidió la supervisión.
+ */
+export function resumirPorSede(sesiones, eventos, sedeDe = (id) => id ?? "—") {
+  const porSede = new Map();
+  const fila = (sede) => {
+    if (!porSede.has(sede)) {
+      porSede.set(sede, { sede, estudiantes: 0, anulados: 0, alertas: 0, conAlertas: new Set() });
+    }
+    return porSede.get(sede);
+  };
+  for (const sesion of sesiones) {
+    const f = fila(sedeDe(sesion.examenId));
+    f.estudiantes += 1;
+    if (sesion.estado === "anulado") f.anulados += 1;
+  }
+  for (const evento of eventos) {
+    if (evento.tipo !== "alerta") continue;
+    const f = fila(sedeDe(evento.examenId));
+    f.alertas += 1;
+    f.conAlertas.add(evento._sesionId ?? `${evento.examenId}|${evento.nie}`);
+  }
+  return [...porSede.values()]
+    .map(({ conAlertas, ...resto }) => ({ ...resto, estudiantesConAlertas: conAlertas.size }))
+    .sort((a, b) => b.alertas - a.alertas || b.estudiantes - a.estudiantes || a.sede.localeCompare(b.sede));
+}

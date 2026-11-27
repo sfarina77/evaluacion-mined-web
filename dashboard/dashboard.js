@@ -1,7 +1,17 @@
 import { nube, nubeConfigurada } from "../src/nube/nube.js";
 import { obtener as obtenerExamenes } from "../src/login/examenConfig.js";
 import { describirEvento, SITUACIONES } from "../docente/etiquetas.js";
-import { filtrarEventos, soloConFoto, contarPorSituacion, resumirPorExamen, combinarBitacora } from "../docente/analitica.js";
+import {
+  filtrarEventos,
+  soloConFoto,
+  contarPorSituacion,
+  resumirPorExamen,
+  combinarBitacora,
+  lineaDeTiempo,
+  resumirPorSede,
+  claveTiempo,
+  ZONA_HORARIA,
+} from "../docente/analitica.js";
 
 /**
  * Consola de integridad (evaluacionsv.com/docente/admin.html): galería de
@@ -10,7 +20,10 @@ import { filtrarEventos, soloConFoto, contarPorSituacion, resumirPorExamen, comb
  * copiarse? y si lo hacen, ¿lo bloqueamos o lo analizamos?" -- ver
  * docente/README.md.
  *
- * Acceso: SOLO admins (documento en `admins/{correo}`). Un docente normal ve
+ * Acceso: admins (documento en `admins/{correo}`) y supervisores (documento
+ * en `supervisores/{correo}`, 2026-11-27): el supervisor ve TODO lo de esta
+ * consola en todas las sedes, pero solo lectura -- no puede crear/editar
+ * exámenes ni asignar docentes como un admin. Un docente normal ve
  * el panel en vivo de sus propios exámenes, no esta consola -- las reglas de
  * Firestore (nube/firestore.rules) ya limitan lo que puede leer un docente a
  * sus exámenes asignados, así que esta pantalla no podría mostrarle más de lo
@@ -28,11 +41,14 @@ const estado = {
   n: null,
   correo: null,
   infoExamenes: {},
+  examenesNube: new Map(), // codigo -> documento examenes/{codigo} (colegio = sede)
+  tramo: null, // clave de día/hora elegida en la línea de tiempo
+  temporizador: null,
   sesiones: [],
   eventos: [], // de la ventana de fechas actual, con _sesionId y tsMs ya resueltos
   bitacora: [], // acciones de docentes (colección bitacora), ventana de fechas actual
   bitacoraErrores: [], // errores técnicos (colección bitacora_errores), misma ventana
-  vista: "resumen",
+  vista: "tiempo",
 };
 
 function mostrar(vista) {
@@ -93,8 +109,12 @@ function avisarEntrada(texto) {
 async function entrar(usuario) {
   const { db, fs, fa, auth } = estado.n;
   const correo = usuario.email?.toLowerCase() ?? "";
-  const admin = (await fs.getDoc(fs.doc(db, "admins", correo))).exists();
-  if (!admin) {
+  const [admin, supervisor] = await Promise.all(
+    ["admins", "supervisores"].map((coleccion) =>
+      fs.getDoc(fs.doc(db, coleccion, correo)).then((d) => d.exists(), () => false),
+    ),
+  );
+  if (!admin && !supervisor) {
     $("correo-sin-permiso").textContent = correo;
     mostrar("vista-sin-permiso");
     return;
@@ -104,13 +124,21 @@ async function entrar(usuario) {
   $("usuario").hidden = false;
   mostrar("vista-admin");
 
-  const { examenes } = await obtenerExamenes({});
+  const [{ examenes }, fotoExamenes] = await Promise.all([
+    obtenerExamenes({}),
+    fs.getDocs(fs.collection(db, "examenes")).catch((error) => {
+      console.warn("[consola] no se pudieron leer los exámenes de la nube:", error);
+      return { docs: [] };
+    }),
+  ]);
   estado.infoExamenes = examenes;
+  estado.examenesNube = new Map(fotoExamenes.docs.map((d) => [d.id, d.data()]));
   llenarFiltroExamen();
   llenarFiltroSituacion();
   configurarFiltros();
   configurarPestanas();
   configurarDialogos();
+  configurarLineaDeTiempo();
 
   // Semana por omisión: consultar TODO el historial desde el navegador no
   // escala (ver docs/escala_500mil.md) y acá no hay backend propio que
@@ -131,11 +159,47 @@ function formatoFecha(fecha) {
 
 function llenarFiltroExamen() {
   const select = $("filtro-examen");
-  for (const codigo of Object.keys(estado.infoExamenes).sort()) {
-    const opcion = el("option", { texto: `${codigo} — ${estado.infoExamenes[codigo]?.nombre ?? ""}` });
+  const codigos = new Set([...Object.keys(estado.infoExamenes), ...estado.examenesNube.keys()]);
+  for (const codigo of [...codigos].sort()) {
+    const opcion = el("option", { texto: `${codigo} — ${nombreExamen(codigo)}` });
     opcion.value = codigo;
     select.append(opcion);
   }
+}
+
+function nombreExamen(codigo) {
+  return estado.examenesNube.get(codigo)?.nombre || estado.infoExamenes[codigo]?.nombre || "";
+}
+
+/**
+ * Sede de un examen: el colegio que se le puso en la autoría (examenes/{codigo}
+ * en Firestore). Las sesiones no guardan sede propia, así que un examen sin
+ * colegio cuenta como su propia sede (nombre + código) -- si varias sedes
+ * comparten el mismo código de examen, esta consola no las puede separar.
+ */
+function sedeDe(examenId) {
+  const colegio = estado.examenesNube.get(examenId)?.colegio?.trim();
+  if (colegio) return colegio;
+  const nombre = nombreExamen(examenId);
+  return nombre ? `${nombre} (${examenId})` : examenId ?? "—";
+}
+
+/** El select de sede se rehace con cada carga: salen las sedes de los datos
+ * de la ventana actual, conservando la que estaba elegida. */
+function llenarFiltroSede() {
+  const select = $("filtro-sede");
+  const elegida = select.value;
+  const sedes = new Set();
+  for (const sesion of estado.sesiones) sedes.add(sedeDe(sesion.examenId));
+  for (const evento of estado.eventos) sedes.add(sedeDe(evento.examenId));
+  if (elegida) sedes.add(elegida);
+  const opciones = [...sedes].sort((a, b) => a.localeCompare(b, "es")).map((sede) => {
+    const opcion = el("option", { texto: sede });
+    opcion.value = sede;
+    return opcion;
+  });
+  select.replaceChildren(Object.assign(el("option", { texto: "Todas" }), { value: "" }), ...opciones);
+  select.value = elegida;
 }
 
 function llenarFiltroSituacion() {
@@ -152,7 +216,7 @@ function configurarFiltros() {
   // Examen/situación/NIE no necesitan volver a pedirle nada a Firestore: ya
   // tenemos los eventos de la ventana de fechas en memoria, solo se vuelve a
   // pintar. Cambiar las fechas sí vuelve a consultar (cambia la ventana).
-  for (const id of ["filtro-examen", "filtro-situacion", "filtro-nie"]) {
+  for (const id of ["filtro-sede", "filtro-examen", "filtro-situacion", "filtro-nie"]) {
     $(id).addEventListener("input", pintarTodo);
   }
   $("filtro-bitacora-tipo").addEventListener("input", pintarTodo);
@@ -162,6 +226,7 @@ function filtrosActuales() {
   const desde = $("filtro-desde").value ? new Date(`${$("filtro-desde").value}T00:00:00`).getTime() : null;
   const hasta = $("filtro-hasta").value ? new Date(`${$("filtro-hasta").value}T23:59:59`).getTime() : null;
   return {
+    sede: $("filtro-sede").value || undefined,
     examenId: $("filtro-examen").value || undefined,
     situacion: $("filtro-situacion").value || undefined,
     nie: $("filtro-nie").value.trim() || undefined,
@@ -236,11 +301,19 @@ async function cargar() {
       fs.limit(TOPE_LECTURA),
     );
 
+    // La bitácora es secundaria: si sus reglas no dejan leerla (o la
+    // colección no existe todavía) no debe tumbar la línea de tiempo ni la
+    // evidencia -- antes un permiso denegado acá dejaba la consola en blanco.
+    const secundaria = (consulta, nombre) =>
+      fs.getDocs(consulta).catch((error) => {
+        console.warn(`[consola] ${nombre} no disponible:`, error);
+        return { docs: [] };
+      });
     const [fotoSesiones, fotoEventos, fotoBitacora, fotoErrores] = await Promise.all([
       fs.getDocs(consultaSesiones),
       fs.getDocs(consultaEventos),
-      fs.getDocs(consultaBitacora),
-      fs.getDocs(consultaErrores),
+      secundaria(consultaBitacora, "bitácora"),
+      secundaria(consultaErrores, "bitácora de errores"),
     ]);
 
     estado.sesiones = fotoSesiones.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) }));
@@ -250,7 +323,9 @@ async function cargar() {
     });
     estado.bitacora = fotoBitacora.docs.map((d) => d.data({ serverTimestamps: "estimate" }));
     estado.bitacoraErrores = fotoErrores.docs.map((d) => d.data({ serverTimestamps: "estimate" }));
+    estado.cargadoMs = Date.now();
 
+    llenarFiltroSede();
     pintarTodo();
   } catch (error) {
     console.error("[consola] no se pudo cargar:", error);
@@ -267,19 +342,25 @@ async function cargar() {
 }
 
 function eventosFiltrados() {
-  return filtrarEventos(estado.eventos, filtrosActuales());
+  const filtros = filtrosActuales();
+  const eventos = filtrarEventos(estado.eventos, filtros);
+  return filtros.sede ? eventos.filter((e) => sedeDe(e.examenId) === filtros.sede) : eventos;
 }
 
 function sesionesFiltradas() {
-  const { examenId, nie } = filtrosActuales();
+  const { sede, examenId, nie } = filtrosActuales();
   return estado.sesiones.filter(
-    (sesion) => (!examenId || sesion.examenId === examenId) && (!nie || sesion.nie === nie),
+    (sesion) =>
+      (!sede || sedeDe(sesion.examenId) === sede) &&
+      (!examenId || sesion.examenId === examenId) &&
+      (!nie || sesion.nie === nie),
   );
 }
 
 // ------------------------------------------------------------------ resumen
 
 function pintarTodo() {
+  pintarLineaDeTiempo();
   pintarResumen();
   pintarGaleria();
   pintarPorExamen();
@@ -314,6 +395,199 @@ function filaRanking(titulo, cantidad, max) {
     el("div", { clase: "ranking-fila" }, el("span", { texto: titulo }), el("strong", { texto: String(cantidad) })),
     el("div", { clase: "ranking-barra" }, relleno),
   );
+}
+
+// --------------------------------------------------------- línea de tiempo
+
+const AUTO_REFRESCO_MS = 2 * 60_000;
+
+function configurarLineaDeTiempo() {
+  $("filtro-granularidad").addEventListener("input", () => {
+    estado.tramo = null;
+    pintarLineaDeTiempo();
+  });
+  $("boton-quitar-tramo").addEventListener("click", () => {
+    estado.tramo = null;
+    pintarLineaDeTiempo();
+  });
+  $("auto-refresco").addEventListener("change", () => {
+    clearInterval(estado.temporizador);
+    estado.temporizador = null;
+    if ($("auto-refresco").checked) {
+      // Mueve "hasta" a hoy para que la recarga alcance las alertas nuevas.
+      $("filtro-hasta").value = formatoFecha(new Date());
+      estado.temporizador = setInterval(() => {
+        if (!document.hidden) cargar();
+      }, AUTO_REFRESCO_MS);
+    }
+  });
+}
+
+function etiquetaTramo(clave, granularidad) {
+  const [fecha, hora] = clave.split(" ");
+  const [a, m, d] = fecha.split("-").map(Number);
+  const dia = new Date(Date.UTC(a, m - 1, d, 12)).toLocaleDateString("es-SV", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  });
+  return granularidad === "hora" ? `${dia} · ${hora}:00–${hora}:59` : dia;
+}
+
+function pintarLineaDeTiempo() {
+  const granularidad = $("filtro-granularidad").value;
+  $("titulo-granularidad").textContent = granularidad === "hora" ? "hora" : "día";
+  const eventos = eventosFiltrados();
+  const sesiones = sesionesFiltradas();
+  const alertas = eventos.filter((e) => e.tipo === "alerta");
+  const { sedes, filas } = lineaDeTiempo(eventos, { granularidad, sedeDe });
+
+  // Cifras de arriba: lo de la ventana y lo de hoy, para la jornada en curso.
+  const hoy = claveTiempo(Date.now());
+  const alertasHoy = alertas.filter((e) => e.tsMs != null && claveTiempo(e.tsMs) === hoy).length;
+  const sesionesHoy = sesiones.filter((s) => s.inicio?.toMillis && claveTiempo(s.inicio.toMillis()) === hoy).length;
+  const cifra = (valor, texto) => el("div", { clase: "cifra" }, el("strong", { texto: String(valor) }), el("span", { texto }));
+  $("cifras-tiempo").replaceChildren(
+    cifra(alertas.length, "alertas en la ventana"),
+    cifra(alertasHoy, "alertas hoy"),
+    cifra(sesionesHoy, "estudiantes hoy"),
+    cifra(new Set(sesiones.map((s) => sedeDe(s.examenId))).size, "sedes con actividad"),
+  );
+
+  // Matriz tramo × sede. Con muchas sedes se muestran las 8 con más alertas
+  // y el resto se suma en "Otras", para que la tabla siga siendo legible.
+  const MAX_COLUMNAS = 8;
+  const visibles = sedes.slice(0, MAX_COLUMNAS).map((s) => s.sede);
+  const hayOtras = sedes.length > MAX_COLUMNAS;
+  const maxCelda = Math.max(1, ...filas.flatMap((f) => Object.values(f.porSede)));
+  const maxTotal = Math.max(1, ...filas.map((f) => f.total));
+
+  $("encabezado-tiempo").replaceChildren(
+    el("th", { texto: granularidad === "hora" ? "Hora" : "Día" }),
+    el("th", { texto: "Total" }),
+    ...visibles.map((sede) => el("th", { texto: sede })),
+    ...(hayOtras ? [el("th", { texto: `Otras (${sedes.length - MAX_COLUMNAS})` })] : []),
+  );
+  $("sin-tiempo").hidden = filas.length > 0;
+  $("filas-tiempo").replaceChildren(
+    ...filas
+      .slice()
+      .reverse()
+      .map((fila) => {
+        const barra = el("div", { clase: "barra-tiempo" });
+        barra.style.width = `${Math.max(4, Math.round((fila.total / maxTotal) * 100))}%`;
+        const celdas = visibles.map((sede) => celdaCalor(fila.porSede[sede] ?? 0, maxCelda));
+        if (hayOtras) {
+          const otras = Object.entries(fila.porSede)
+            .filter(([sede]) => !visibles.includes(sede))
+            .reduce((suma, [, n]) => suma + n, 0);
+          celdas.push(celdaCalor(otras, maxCelda));
+        }
+        const tr = el(
+          "tr",
+          { clase: `fila-tramo${estado.tramo === fila.clave ? " elegida" : ""}` },
+          el("td", { clase: "tramo", texto: etiquetaTramo(fila.clave, granularidad) }),
+          el("td", { clase: "total-tramo" }, el("strong", { texto: String(fila.total) }), barra),
+          ...celdas,
+        );
+        tr.tabIndex = 0;
+        const elegir = () => {
+          estado.tramo = estado.tramo === fila.clave ? null : fila.clave;
+          pintarLineaDeTiempo();
+        };
+        tr.addEventListener("click", elegir);
+        tr.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            elegir();
+          }
+        });
+        return tr;
+      }),
+  );
+
+  // Comparación entre sedes
+  $("filas-sedes").replaceChildren(
+    ...resumirPorSede(sesiones, eventos, sedeDe).map((f) =>
+      el(
+        "tr",
+        {},
+        el("td", { texto: f.sede }),
+        el("td", { texto: String(f.estudiantes) }),
+        el("td", { texto: String(f.estudiantesConAlertas) }),
+        el("td", { clase: f.alertas > 0 ? "texto-grave" : "", texto: String(f.alertas) }),
+        el("td", { clase: f.anulados > 0 ? "texto-grave" : "", texto: String(f.anulados) }),
+      ),
+    ),
+  );
+
+  // Lista consolidada de alertas (todas las sedes), la más reciente primero.
+  const delTramo = estado.tramo
+    ? alertas.filter((e) => e.tsMs != null && claveTiempo(e.tsMs, granularidad) === estado.tramo)
+    : alertas;
+  $("titulo-tramo").textContent = estado.tramo ? `· ${etiquetaTramo(estado.tramo, granularidad)}` : "";
+  $("boton-quitar-tramo").hidden = !estado.tramo;
+  const ordenadas = delTramo.slice().sort((a, b) => (b.tsMs ?? Infinity) - (a.tsMs ?? Infinity));
+  const MAX_FILAS = 500;
+  $("filas-alertas").replaceChildren(...ordenadas.slice(0, MAX_FILAS).map(filaAlerta));
+  const nota = $("nota-alertas");
+  nota.hidden = ordenadas.length <= MAX_FILAS && ordenadas.length > 0;
+  nota.textContent = ordenadas.length
+    ? `Mostrando las ${MAX_FILAS} más recientes de ${ordenadas.length}. Elige un día/hora o una sede para ver el resto.`
+    : "No hay alertas con los filtros actuales.";
+  if (estado.cargadoMs) {
+    $("aviso-ventana").textContent =
+      `Mostrando del ${$("filtro-desde").value} al ${$("filtro-hasta").value} · actualizado ` +
+      new Date(estado.cargadoMs).toLocaleTimeString("es-SV", { hour: "2-digit", minute: "2-digit" }) +
+      " · Una ventana más amplia tarda más y lee más datos.";
+  }
+}
+
+function celdaCalor(valor, max) {
+  const td = el("td", { clase: "celda-calor", texto: valor ? String(valor) : "·" });
+  if (valor) td.style.setProperty("--calor", String(0.12 + 0.6 * (valor / max)));
+  return td;
+}
+
+function filaAlerta(evento) {
+  const { titulo } = describirEvento(evento);
+  const fecha = evento.tsMs
+    ? new Date(evento.tsMs).toLocaleString("es-SV", {
+        timeZone: ZONA_HORARIA,
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+    : "—";
+  const celdaFoto = el("td");
+  if (typeof evento.foto === "string" && evento.foto.startsWith("data:image/jpeg;base64,")) {
+    const imagen = el("img", { clase: "miniatura" });
+    imagen.src = evento.foto;
+    imagen.alt = `Foto: ${titulo}`;
+    imagen.loading = "lazy";
+    imagen.addEventListener("click", (e) => {
+      e.stopPropagation();
+      $("foto-grande").src = evento.foto;
+      $("dialogo-foto").showModal();
+    });
+    celdaFoto.append(imagen);
+  }
+  const tr = el(
+    "tr",
+    { clase: "fila-alerta" },
+    el("td", { texto: fecha }),
+    el("td", { texto: sedeDe(evento.examenId) }),
+    el("td", { texto: evento.examenId ?? "—" }),
+    el("td", { texto: evento.nie ?? "—" }),
+    el("td", {}, el("span", { clase: "chip grave", texto: titulo })),
+    celdaFoto,
+  );
+  tr.title = "Ver la línea de tiempo de esta sesión";
+  tr.addEventListener("click", () => abrirSesion(evento._sesionId, evento.examenId, evento.nie));
+  return tr;
 }
 
 // ------------------------------------------------------------------ galería
@@ -354,7 +628,7 @@ function pintarPorExamen() {
       el(
         "tr",
         {},
-        el("td", { texto: `${fila.examenId} — ${estado.infoExamenes[fila.examenId]?.nombre ?? ""}` }),
+        el("td", { texto: `${fila.examenId} — ${nombreExamen(fila.examenId)}` }),
         el("td", { texto: String(fila.total) }),
         el("td", { clase: fila.anulado > 0 ? "texto-grave" : "", texto: String(fila.anulado) }),
         el("td", { texto: String(fila.terminado) }),
@@ -407,7 +681,7 @@ function configurarDialogos() {
 function abrirSesion(sesionId, examenId, nie) {
   const { db, fs } = estado.n;
   $("titulo-sesion").textContent = `NIE ${nie ?? ""}`;
-  $("subtitulo-sesion").textContent = examenId ?? "";
+  $("subtitulo-sesion").textContent = examenId ? `${sedeDe(examenId)} · ${examenId}` : "";
   $("linea-tiempo").replaceChildren(el("li", { clase: "tenue", texto: "Cargando…" }));
   $("dialogo-sesion").showModal();
 

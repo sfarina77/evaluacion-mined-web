@@ -190,3 +190,92 @@
     align-items: stretch;
   }
 }
+
+/* ---------------------------------------------------- línea de tiempo */
+
+.tiempo-encabezado {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 16px;
+  margin-top: 24px;
+}
+
+.tiempo-encabezado .titulo-seccion {
+  margin: 0;
+  flex: 1 1 auto;
+}
+
+.auto-refresco {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  color: var(--texto-secundario);
+  padding-bottom: 8px;
+}
+
+.tabla-tiempo th,
+.tabla-tiempo td {
+  white-space: nowrap;
+}
+
+.fila-tramo,
+.fila-alerta {
+  cursor: pointer;
+}
+
+.fila-tramo:hover,
+.fila-alerta:hover,
+.fila-tramo:focus-visible {
+  background: var(--superficie-alta);
+  outline: none;
+}
+
+.fila-tramo.elegida {
+  background: var(--superficie-alta);
+  box-shadow: inset 3px 0 0 var(--acento);
+}
+
+.tramo {
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.total-tramo {
+  min-width: 140px;
+}
+
+.total-tramo strong {
+  display: inline-block;
+  min-width: 2.5em;
+}
+
+.barra-tiempo {
+  display: inline-block;
+  vertical-align: middle;
+  height: 8px;
+  max-width: 100px;
+  background: var(--grave);
+  border-radius: 999px;
+}
+
+.celda-calor {
+  text-align: center;
+  color: var(--texto-secundario);
+}
+
+.celda-calor[style] {
+  color: var(--texto);
+  font-weight: 700;
+  background: color-mix(in srgb, var(--grave) calc(var(--calor) * 100%), transparent);
+}
+
+.miniatura {
+  width: 56px;
+  height: 42px;
+  object-fit: cover;
+  border-radius: 4px;
+  cursor: zoom-in;
+  display: block;
+}

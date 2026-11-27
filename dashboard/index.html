@@ -68,7 +68,7 @@
   <main id="vista-sin-permiso" class="centrado" hidden>
     <div class="tarjeta tarjeta-entrada">
       <h1>Acceso restringido</h1>
-      <p>Esta consola es solo para administradores. <span id="correo-sin-permiso"></span> tiene el panel en vivo de sus propios exámenes, no esta vista.</p>
+      <p>Esta consola es solo para administradores y supervisores. <span id="correo-sin-permiso"></span> tiene el panel en vivo de sus propios exámenes, no esta vista.</p>
       <a href="../docente/" class="boton boton-secundario">Ir al panel en vivo</a>
     </div>
   </main>
@@ -77,6 +77,10 @@
   <main id="vista-admin" class="admin-panel" hidden>
 
     <section class="filtros">
+      <div class="campo-filtro">
+        <label for="filtro-sede">Sede</label>
+        <select id="filtro-sede"><option value="">Todas</option></select>
+      </div>
       <div class="campo-filtro">
         <label for="filtro-examen">Examen</label>
         <select id="filtro-examen"><option value="">Todos</option></select>
@@ -105,14 +109,79 @@
     <p id="mensaje-error-carga" class="mensaje-error" hidden></p>
 
     <nav class="pestanas" role="tablist">
-      <button type="button" class="pestana" data-vista="resumen" aria-selected="true">Resumen</button>
+      <button type="button" class="pestana" data-vista="tiempo" aria-selected="true">Línea de tiempo</button>
+      <button type="button" class="pestana" data-vista="resumen" aria-selected="false">Resumen</button>
       <button type="button" class="pestana" data-vista="galeria" aria-selected="false">Galería de evidencia</button>
       <button type="button" class="pestana" data-vista="examenes" aria-selected="false">Por examen</button>
       <button type="button" class="pestana" data-vista="bitacora" aria-selected="false">Bitácora</button>
     </nav>
 
+    <!-- Línea de tiempo consolidada (2026-11-27): todas las alertas de
+         todas las sedes, por día u hora, para la supervisión de la jornada
+         de evaluación. Ver lineaDeTiempo/resumirPorSede en analitica.js. -->
+    <section id="seccion-tiempo" class="seccion-vista">
+      <div id="cifras-tiempo" class="cifras-globales"></div>
+
+      <div class="tiempo-encabezado">
+        <h2 class="titulo-seccion">Alertas por <span id="titulo-granularidad">día</span> y sede</h2>
+        <div class="campo-filtro">
+          <label for="filtro-granularidad">Agrupar</label>
+          <select id="filtro-granularidad">
+            <option value="dia">Por día</option>
+            <option value="hora">Por hora</option>
+          </select>
+        </div>
+        <label class="auto-refresco"><input id="auto-refresco" type="checkbox" /> Actualizar cada 2 min</label>
+      </div>
+      <p class="tenue">Solo alertas que sumaron al contador. Hora de El Salvador. Haz clic en una fila para ver sus alertas abajo.</p>
+      <div class="tabla-envoltura">
+        <table class="tabla tabla-tiempo">
+          <thead><tr id="encabezado-tiempo"></tr></thead>
+          <tbody id="filas-tiempo"></tbody>
+        </table>
+      </div>
+      <p id="sin-tiempo" class="tenue" hidden>No hay alertas con los filtros actuales.</p>
+
+      <h2 class="titulo-seccion">Comparación entre sedes</h2>
+      <div class="tabla-envoltura">
+        <table class="tabla">
+          <thead>
+            <tr>
+              <th>Sede</th>
+              <th>Estudiantes</th>
+              <th>Con alertas</th>
+              <th>Alertas</th>
+              <th>Anulados</th>
+            </tr>
+          </thead>
+          <tbody id="filas-sedes"></tbody>
+        </table>
+      </div>
+
+      <div class="tiempo-encabezado">
+        <h2 class="titulo-seccion">Alertas consolidadas <span id="titulo-tramo" class="tenue"></span></h2>
+        <button id="boton-quitar-tramo" type="button" class="boton-texto" hidden>Ver todas</button>
+      </div>
+      <div class="tabla-envoltura">
+        <table class="tabla">
+          <thead>
+            <tr>
+              <th>Fecha y hora</th>
+              <th>Sede</th>
+              <th>Examen</th>
+              <th>NIE</th>
+              <th>Alerta</th>
+              <th>Foto</th>
+            </tr>
+          </thead>
+          <tbody id="filas-alertas"></tbody>
+        </table>
+      </div>
+      <p id="nota-alertas" class="tenue" hidden></p>
+    </section>
+
     <!-- Resumen / análisis -->
-    <section id="seccion-resumen" class="seccion-vista">
+    <section id="seccion-resumen" class="seccion-vista" hidden>
       <div id="cifras-globales" class="cifras-globales"></div>
 
       <h2 class="titulo-seccion">Qué forma de copiarse es más frecuente</h2>

@@ -8,6 +8,10 @@ rules_version = '2';
 //   exámenes donde su correo está en examenes/{codigo}.docentes.
 // - Admin (correo con documento en admins/): ve todo y asigna docentes. Los
 //   admins se dan de alta a mano desde la consola, nunca desde el cliente.
+// - Supervisor (correo con documento en supervisores/, 2026-11-27): LEE todas
+//   las sesiones y alertas de todas las sedes (consola dashboard/), pero no
+//   escribe nada -- no crea exámenes ni asigna docentes. Igual que los
+//   admins, se da de alta a mano desde la consola de Firebase.
 service cloud.firestore {
   match /databases/{database}/documents {
 
@@ -29,6 +33,14 @@ service cloud.firestore {
     function esDocente() {
       return correoVerificado() && correo().matches('.*@edu[.]gob[.]sv$');
     }
+    function esSupervisor() {
+      return correoVerificado()
+        && exists(/databases/$(database)/documents/supervisores/$(correo()));
+    }
+    // Lectura de todo (sin escritura): admin o supervisor.
+    function lectorGlobal() {
+      return esAdmin() || esSupervisor();
+    }
     function docenteDe(examenId) {
       return esAdmin()
         || (esDocente()
@@ -37,6 +49,17 @@ service cloud.firestore {
 
     match /admins/{email} {
       allow get: if correoVerificado() && correo() == email;
+    }
+    match /supervisores/{email} {
+      allow get: if correoVerificado() && correo() == email;
+    }
+
+    // Bitácora (la escribe solo el Admin SDK): la consola la lee.
+    match /bitacora/{id} {
+      allow read: if lectorGlobal();
+    }
+    match /bitacora_errores/{id} {
+      allow read: if lectorGlobal();
     }
 
     // Biblioteca de contenidos (2026-11-03): material de apoyo por
@@ -148,7 +171,7 @@ service cloud.firestore {
         && resource.data.uid == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['ultimoLatido', 'estado', 'contador', 'advertencias', 'fin']);
-      allow read: if docenteDe(resource.data.examenId);
+      allow read: if esSupervisor() || docenteDe(resource.data.examenId);
 
       match /eventos/{eventoId} {
         // examenId y nie se duplican acá (ya están en la sesión padre) para
@@ -173,7 +196,8 @@ service cloud.firestore {
               || (request.resource.data.foto is string
                   && request.resource.data.foto.size() < 150000
                   && request.resource.data.foto.matches('^data:image/jpeg;base64,.*')));
-        allow read: if docenteDe(get(/databases/$(database)/documents/sesiones/$(sesionId)).data.examenId);
+        allow read: if esSupervisor()
+          || docenteDe(get(/databases/$(database)/documents/sesiones/$(sesionId)).data.examenId);
       }
 
       // Respuestas de un examen "de autoría" (plataforma de autoría,
@@ -224,7 +248,8 @@ service cloud.firestore {
     // los de sus propios exámenes, igual que ya filtra la regla anidada
     // documento por documento.
     match /{path=**}/eventos/{eventoId} {
-      allow read: if docenteDe(get(/databases/$(database)/documents/$(path)).data.examenId);
+      allow read: if esSupervisor()
+        || docenteDe(get(/databases/$(database)/documents/$(path)).data.examenId);
     }
 
     // Mismo mecanismo que arriba, para que el docente (panel.js) pueda ver
